@@ -1,0 +1,12 @@
+models/*.engine
+models/*.onnx
+models/*.pt
+models/*.wts
+
+configs/app.env.local
+
+__pycache__/
+*.pyc
+*.pyo
+
+*.log

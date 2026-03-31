@@ -1,0 +1,45 @@
+[property]
+gpu-id=0
+
+# Engine TRT FP16 gerado por tools/export_engine.sh
+model-engine-file=models/polyp.engine
+
+# FP16 (network-mode=2). INT8 não funciona com TensorRT 10.x.
+network-mode=2
+
+# 1 classe: pólipo
+num-detected-classes=1
+
+# Batch size 1 — single stream, latência mínima
+batch-size=1
+
+# Escala de normalização: 1/255
+net-scale-factor=0.0039215697593
+
+# BGR (padrão Ultralytics/OpenCV)
+model-color-format=0
+
+# Dimensões de entrada (H;W). Deve bater com MODEL_INPUT_SIZE do app.env.
+infer-dims=3;640;640
+
+# Parser YOLO customizado do DeepStream-Yolo (compilado pelo install.sh)
+parse-bbox-func-name=NvDsInferParseYolo
+custom-lib-path=/opt/zscan/DeepStream-Yolo/libnvdsinfer_custom_impl_Yolo.so
+
+# Identificador único deste GIE
+gie-unique-id=1
+
+# Cluster mode 4 = NMS do DeepStream-Yolo
+cluster-mode=4
+
+# Manter aspect ratio ao redimensionar a entrada
+maintain-aspect-ratio=1
+symmetric-padding=1
+
+[class-attrs-all]
+# Limiar de confiança mínima para considerar uma detecção
+threshold=0.45
+
+# Tamanho mínimo de bounding box (em pixels na entrada do modelo)
+detected-min-w=10
+detected-min-h=10

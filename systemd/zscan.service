@@ -1,0 +1,32 @@
+[Unit]
+Description=zscan — Detecção de pólipos em tempo real
+Documentation=https://github.com/zscan/zscan
+After=network.target systemd-udevd.service
+Wants=graphical.target
+
+[Service]
+Type=simple
+User=__ZSCAN_USER__
+WorkingDirectory=__INSTALL_DIR__
+
+# Aguarda o display estar disponível (Wayland/X11 na Jetson)
+Environment=DISPLAY=:0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+
+ExecStart=__INSTALL_DIR__/run.sh
+
+# Reinicia automaticamente em caso de falha (ex: câmera desconectada)
+Restart=on-failure
+RestartSec=5s
+
+# Limita memória RAM (deixa espaço para GPU shared memory)
+# Ajustar se necessário
+MemoryMax=4G
+
+# Logs via journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zscan
+
+[Install]
+WantedBy=graphical.target
