@@ -10,3 +10,20 @@ __pycache__/
 *.pyo
 
 *.log
+venv/
+DeepStream-Yolo/
+.claude/
+.claude/settings.local.json
+
+# Modelos de IA e pesos
+*.pt
+*.engine
+*.onnx
+*.onnx.data
+
+# Dependencias e instaladores
+*.whl
+
+# Configurações locais
+.claude/settings.local.json
+*.local

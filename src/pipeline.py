@@ -21,7 +21,7 @@ gi.require_version("Gst", "1.0")
 gi.require_version("GLib", "2.0")
 from gi.repository import Gst, GLib
 
-from callbacks import osd_sink_pad_buffer_probe
+from callbacks import osd_sink_pad_buffer_probe, source_pad_probe
 
 # ---------------------------------------------------------------------------
 # Helpers de configuração
@@ -79,14 +79,23 @@ def build_pipeline() -> Gst.Pipeline:
     queue_clean.set_property("max-size-buffers", 4)
     queue_clean.set_property("leaky", 2)  # leaky=downstream: descarta frames antigos
 
+    # Posicionamento das janelas:
+    # DISPLAY_CLEAN/DISPLAY_INFER (0, 1, 2…) são multiplicados pela largura para
+    # calcular window-x — funciona para monitores lado a lado (produção colonoscópio).
+    # Para testes com monitor único ou layout diferente, sobrescreva diretamente via
+    # WINDOW_X_CLEAN / WINDOW_X_INFER em app.env.local.
+    window_x_clean = _int_env("WINDOW_X_CLEAN", display_clean * width)
+    window_x_infer = _int_env("WINDOW_X_INFER", display_infer * width)
+
     sink_clean = _make("nv3dsink", "sink-clean")
     sink_clean.set_property("sync", False)
-    sink_clean.set_property("display-id", display_clean)
+    sink_clean.set_property("window-x", window_x_clean)
+    sink_clean.set_property("window-y", 0)
 
     # --- Branch INFERÊNCIA ---
     queue_infer = _make("queue", "queue-infer")
     queue_infer.set_property("max-size-buffers", 4)
-    queue_infer.set_property("leaky", 2)
+    queue_infer.set_property("leaky", 2)  # descarta frames antigos se inferência não acompanhar
 
     streammux = _make("nvstreammux", "streammux")
     streammux.set_property("batch-size", 1)
@@ -99,7 +108,18 @@ def build_pipeline() -> Gst.Pipeline:
     nvinfer = _make("nvinfer", "primary-inference")
     nvinfer.set_property("config-file-path", infer_config)
 
+    # Padrão oficial DeepStream (deepstream-test1-usbcam):
+    # videoconvert (CPU) → nvvideoconvert → capsfilter NVMM → streammux
+    # O videoconvert garante suporte a todos os formatos raw da câmera (YUYV, NV12, etc.)
+    vidconv_src = _make("videoconvert", "vidconv-src")
+    nvvidconv_pre = _make("nvvideoconvert", "nvvidconv-pre")
+    nvvidconv_pre.set_property("copy-hw", 2)  # VIC engine — workaround para cudaErrorIllegalAddress no JetPack 6.2/DS 7.1
+    caps_nvmm = Gst.Caps.from_string("video/x-raw(memory:NVMM)")
+    capsfilter_nvmm = _make("capsfilter", "capsfilter-nvmm")
+    capsfilter_nvmm.set_property("caps", caps_nvmm)
+
     nvvidconv = _make("nvvideoconvert", "nvvidconv")
+    nvvidconv.set_property("copy-hw", 2)  # VIC engine — mesma razão
 
     nvosd = _make("nvdsosd", "onscreen-display")
     nvosd.set_property("process-mode", 0)  # 0=CPU, 1=GPU — CPU é suficiente para 1 stream
@@ -107,15 +127,20 @@ def build_pipeline() -> Gst.Pipeline:
 
     sink_infer = _make("nv3dsink", "sink-infer")
     sink_infer.set_property("sync", False)
-    sink_infer.set_property("display-id", display_infer)
+    sink_infer.set_property("window-x", window_x_infer)
+    sink_infer.set_property("window-y", 0)
 
     # --- Adiciona todos ao pipeline ---
     for el in [
         source, capsfilter_src, tee,
         queue_clean, sink_clean,
-        queue_infer, streammux, nvinfer, nvvidconv, nvosd, sink_infer,
+        queue_infer, vidconv_src, nvvidconv_pre, capsfilter_nvmm, streammux, nvinfer, nvvidconv, nvosd, sink_infer,
     ]:
         pipeline.add(el)
+
+    # --- Probe de entrada: mede FPS da placa de captura ---
+    src_pad = capsfilter_src.get_static_pad("src")
+    src_pad.add_probe(Gst.PadProbeType.BUFFER, source_pad_probe, 0)
 
     # --- Linkagem: source → capsfilter → tee ---
     if not source.link(capsfilter_src):
@@ -137,11 +162,17 @@ def build_pipeline() -> Gst.Pipeline:
     if tee_src_infer.link(queue_infer_sink) != Gst.PadLinkReturn.OK:
         raise RuntimeError("Falha ao linkar tee → queue_infer")
 
-    # queue_infer → streammux.sink_0
+    # queue_infer → vidconv_src (CPU) → nvvidconv_pre → capsfilter_nvmm (NVMM) → streammux.sink_0
+    if not queue_infer.link(vidconv_src):
+        raise RuntimeError("Falha ao linkar queue_infer → vidconv_src")
+    if not vidconv_src.link(nvvidconv_pre):
+        raise RuntimeError("Falha ao linkar vidconv_src → nvvidconv_pre")
+    if not nvvidconv_pre.link(capsfilter_nvmm):
+        raise RuntimeError("Falha ao linkar nvvidconv_pre → capsfilter_nvmm")
     mux_sink = streammux.get_request_pad("sink_0")
-    queue_infer_src = queue_infer.get_static_pad("src")
-    if queue_infer_src.link(mux_sink) != Gst.PadLinkReturn.OK:
-        raise RuntimeError("Falha ao linkar queue_infer → streammux.sink_0")
+    capsfilter_nvmm_src = capsfilter_nvmm.get_static_pad("src")
+    if capsfilter_nvmm_src.link(mux_sink) != Gst.PadLinkReturn.OK:
+        raise RuntimeError("Falha ao linkar capsfilter_nvmm → streammux.sink_0")
 
     if not streammux.link(nvinfer):
         raise RuntimeError("Falha ao linkar streammux → nvinfer")
@@ -152,10 +183,9 @@ def build_pipeline() -> Gst.Pipeline:
     if not nvosd.link(sink_infer):
         raise RuntimeError("Falha ao linkar nvosd → sink_infer")
 
-    # --- Probe no sink pad do nvosd para customizar bounding boxes ---
+    # Probe para processamento de metadados (bounding boxes, alertas, etc.)
+    # Implementado em src/callbacks.py
     osd_sink_pad = nvosd.get_static_pad("sink")
-    if not osd_sink_pad:
-        raise RuntimeError("Não foi possível obter o sink pad do nvdsosd")
     osd_sink_pad.add_probe(Gst.PadProbeType.BUFFER, osd_sink_pad_buffer_probe, 0)
 
     return pipeline

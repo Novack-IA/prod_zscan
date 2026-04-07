@@ -1,45 +1,53 @@
 [property]
 gpu-id=0
 
-# Engine TRT FP16 gerado por tools/export_engine.sh
-model-engine-file=models/polyp.engine
+# ONNX exportado com DeepStream-Yolo/utils/export_yolov12.py --dynamic
+# → output shape [batch, 8400, 6] compatível com NvDsInferParseYolo
+# O engine TRT é compilado automaticamente na 1ª execução via NvDsInferYoloCudaEngineGet
+onnx-file=models/polyp.onnx
+model-engine-file=model_b1_gpu0_fp16.engine
 
-# FP16 (network-mode=2). INT8 não funciona com TensorRT 10.x.
+# FP16 para performance na Jetson
 network-mode=2
 
 # 1 classe: pólipo
 num-detected-classes=1
 
+# Labels das classes detectadas
+labelfile-path=models/labels.txt
+
 # Batch size 1 — single stream, latência mínima
 batch-size=1
 
+# Inferência em todos os frames
+interval=0
+
 # Escala de normalização: 1/255
-net-scale-factor=0.0039215697593
+net-scale-factor=0.0039215697906911373
 
-# BGR (padrão Ultralytics/OpenCV)
+# BGR (padrão OpenCV/DeepStream)
 model-color-format=0
-
-# Dimensões de entrada (H;W). Deve bater com MODEL_INPUT_SIZE do app.env.
-infer-dims=3;640;640
-
-# Parser YOLO customizado do DeepStream-Yolo (compilado pelo install.sh)
-parse-bbox-func-name=NvDsInferParseYolo
-custom-lib-path=/opt/zscan/DeepStream-Yolo/libnvdsinfer_custom_impl_Yolo.so
 
 # Identificador único deste GIE
 gie-unique-id=1
 
-# Cluster mode 4 = NMS do DeepStream-Yolo
-cluster-mode=4
+# GIE primário (detecção de objetos)
+process-mode=1
+network-type=0
 
-# Manter aspect ratio ao redimensionar a entrada
+# YOLO com NMS do DeepStream-Yolo (cluster-mode=2)
+cluster-mode=2
+
+# Manter aspect ratio ao redimensionar para 640x640 (essencial para YOLOv12)
 maintain-aspect-ratio=1
 symmetric-padding=1
 
-[class-attrs-all]
-# Limiar de confiança mínima para considerar uma detecção
-threshold=0.45
+# Parser YOLO customizado do DeepStream-Yolo
+parse-bbox-func-name=NvDsInferParseYolo
+custom-lib-path=/opt/zscan/DeepStream-Yolo/libnvdsinfer_custom_impl_Yolo.so
+engine-create-func-name=NvDsInferYoloCudaEngineGet
 
-# Tamanho mínimo de bounding box (em pixels na entrada do modelo)
-detected-min-w=10
-detected-min-h=10
+[class-attrs-all]
+pre-cluster-threshold=0.25
+nms-iou-threshold=0.45
+topk=300
